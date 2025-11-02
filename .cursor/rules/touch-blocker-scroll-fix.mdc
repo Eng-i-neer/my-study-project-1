@@ -1,0 +1,380 @@
+---
+alwaysApply: false
+---
+
+# 触摸选择时滚动阻止方案
+
+## 问题描述
+
+在 `ArticleRenderer.vue` 组件中，当用户长按文本触发临时高亮后，如果手指垂直往下滑动，页面内容会发生滚动，导致选择体验不佳。
+
+### 现象
+- **问题场景**：长按文本触发选择态后，立即垂直滑动会触发页面滚动
+- **正常场景**：先水平滑动一段，再滑回来，然后垂直滑动不会触发滚动
+- **目标平台**：uni-app App 端（iOS/Android）
+
+### 根本原因
+
+1. **touch-action 生效时机问题**：
+   - CSS 的 `touch-action: none` 只在 `isTouching` 为 `true` 时通过 `.selecting` 类名添加
+   - 浏览器/WebView 在 `touchstart` 时就决定了手势是否可滚动
+   - 长按后才切换 class，对已开始的手势为时已晚
+
+2. **被动监听器问题**：
+   - App 端的 `touchmove` 事件可能被标记为 passive
+   - JavaScript 中的 `e.preventDefault()` 会被忽略
+   - 导致无法阻止默认的滚动行为
+
+3. **手势判定优先级**：
+   - 先水平滑动会触发"提前进入选择"的逻辑
+   - 此时浏览器已判定为非滚动手势，后续垂直移动不再触发滚动
+
+## 解决方案：透明触摸拦截层
+
+### 核心思路
+
+在选择态（`isTouching` 为 `true`）期间，创建一个全屏透明拦截层，使用 `.stop.prevent` 修饰符彻底拦截所有触摸事件，并将事件转发给现有的处理函数。
+
+### 实现步骤
+
+#### 1. 模板修改：添加拦截层
+
+在 `.text-container` 后面、选择工具栏前面添加拦截层：
+
+```vue
+<!-- 触摸拦截层：选择态时阻止滚动 -->
+<view
+  v-if="isTouching"
+  class="touch-blocker"
+  @touchstart.stop="noop"
+  @touchmove.stop.prevent="handleTouchMove"
+  @touchend.stop="handleTouchEnd"
+  @touchcancel.stop="handleTouchEnd"
+></view>
+```
+
+**关键点**：
+- `v-if="isTouching"`：仅在选择态时显示，不影响正常滚动
+- `@touchmove.stop.prevent`：阻止事件冒泡和默认行为（滚动）
+- 复用现有的 `handleTouchMove`、`handleTouchEnd`：选择逻辑完全不变
+- 使用完整的开闭标签（非自闭合），避免 uni-app 兼容性问题
+- `@touchstart.stop="noop"`：必须有处理函数，uni-app 不支持只有修饰符的事件绑定
+
+#### 2. 脚本修改：添加空函数
+
+在 `<script setup>` 中添加一个空操作函数：
+
+```javascript
+// 空操作函数（用于拦截层事件绑定）
+const noop = () => {}
+```
+
+**位置**：放在 `lastIdxForDrag` 定义之后，`fullTextCache` 之前
+
+#### 3. 样式修改：定义拦截层样式
+
+在 `<style scoped>` 中添加：
+
+```css
+/* 触摸拦截层：选择态时彻底阻止滚动（App 端） */
+.touch-blocker {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 9998;
+  background: transparent;
+  pointer-events: auto;
+}
+```
+
+**关键点**：
+- `position: fixed`：覆盖整个视口
+- `top/right/bottom/left: 0`：使用明确属性代替 `inset: 0`（uni-app App 端兼容性更好）
+- `z-index: 9998`：低于选择工具栏（10000）和删除按钮（10001），高于正文内容
+- `background: transparent`：完全透明，不影响视觉
+- `pointer-events: auto`：确保可以接收触摸事件
+
+## 工作原理
+
+### 执行流程
+
+1. **正常滚动**（`isTouching = false`）
+   - 拦截层不存在（`v-if="isTouching"`）
+   - 用户可以正常滚动页面
+   - 触摸事件直接作用于 `.text-container`
+
+2. **长按触发选择**（`isTouching = true`）
+   - `beginSelection()` 将 `isTouching.value` 设为 `true`
+   - 拦截层立即显示，覆盖整个屏幕
+   - 后续的触摸事件首先被拦截层捕获
+
+3. **选择态拖动**
+   - `touchmove` 被拦截层的 `.stop.prevent` 拦截
+   - 阻止默认滚动行为
+   - 同时调用 `handleTouchMove` 更新选择范围
+
+4. **结束选择**（`isTouching = false`）
+   - `handleTouchEnd` 将 `isTouching.value` 设为 `false`
+   - 拦截层消失
+   - 页面恢复正常滚动能力
+
+### 优势
+
+✅ **彻底阻止滚动**：`.stop.prevent` 在 App 端可靠有效  
+✅ **不影响选择逻辑**：复用现有的事件处理函数  
+✅ **不影响正常滚动**：仅在选择态短暂存在  
+✅ **不影响其他交互**：z-index 低于工具栏，不遮挡按钮  
+✅ **跨平台兼容**：适用于 iOS、Android App 端  
+
+## 注意事项
+
+### 1. uni-app 兼容性要点
+
+- ❌ **不要使用自闭合标签**：`<view />`
+  - ✅ 应使用：`<view></view>`
+  
+- ❌ **不要使用只有修饰符的事件**：`@touchstart.stop`
+  - ✅ 应使用：`@touchstart.stop="noop"`
+  
+- ❌ **不要使用 CSS `inset` 简写**：`inset: 0`
+  - ✅ 应使用：`top: 0; right: 0; bottom: 0; left: 0;`
+
+### 2. z-index 层级管理
+
+确保以下层级关系：
+- 正文内容：默认层级
+- 触摸拦截层：9998（选择态时拦截触摸）
+- 选择工具栏：10000
+- 删除按钮弹窗：10001
+
+### 3. 性能考虑
+
+- 拦截层仅在 `isTouching` 为 `true` 时存在（通常 1-2 秒）
+- 透明背景无渲染开销
+- 事件转发至现有处理函数，无额外计算
+
+## 测试验证
+
+### 测试场景
+
+1. ✅ 长按文本触发选择后，立即垂直滑动 → 页面不滚动，选择正常
+2. ✅ 长按后水平拖动选择多个单词 → 选择范围正确扩展
+3. ✅ 未进入选择态时，正常滚动页面 → 滚动流畅
+4. ✅ 选择完成显示工具栏 → 可以正常点击"高亮"按钮
+5. ✅ 点击高亮文本显示删除按钮 → 可以正常点击"删除高亮"
+
+### 平台验证
+
+- ✅ iOS App
+- ✅ Android App
+- ⚠️ H5（未测试，但理论兼容）
+
+## 相关文件
+
+- **主文件**：`components/ArticleRenderer.vue`
+- **相关规则**：`.cursor/rules/selection-algorithm-optimization.mdc`
+
+## 版本历史
+
+### v1.0 - 2025-01-XX
+- ✅ 实现透明触摸拦截层
+- ✅ 修复长按后垂直滑动导致页面滚动的问题
+- ✅ 解决 uni-app App 端兼容性问题（自闭合标签、inset 简写）
+- ✅ 确保不影响现有选择功能和其他交互
+
+## 参考资料
+
+- uni-app 触摸事件文档：https://uniapp.dcloud.net.cn/tutorial/
+- CSS touch-action 规范：https://developer.mozilla.org/en-US/docs/Web/CSS/touch-action
+- Passive Event Listeners：https://developer.mozilla.org/en-US/docs/Web/API/EventTarget/addEventListener#passive
+
+# 触摸选择时滚动阻止方案
+
+## 问题描述
+
+在 `ArticleRenderer.vue` 组件中，当用户长按文本触发临时高亮后，如果手指垂直往下滑动，页面内容会发生滚动，导致选择体验不佳。
+
+### 现象
+- **问题场景**：长按文本触发选择态后，立即垂直滑动会触发页面滚动
+- **正常场景**：先水平滑动一段，再滑回来，然后垂直滑动不会触发滚动
+- **目标平台**：uni-app App 端（iOS/Android）
+
+### 根本原因
+
+1. **touch-action 生效时机问题**：
+   - CSS 的 `touch-action: none` 只在 `isTouching` 为 `true` 时通过 `.selecting` 类名添加
+   - 浏览器/WebView 在 `touchstart` 时就决定了手势是否可滚动
+   - 长按后才切换 class，对已开始的手势为时已晚
+
+2. **被动监听器问题**：
+   - App 端的 `touchmove` 事件可能被标记为 passive
+   - JavaScript 中的 `e.preventDefault()` 会被忽略
+   - 导致无法阻止默认的滚动行为
+
+3. **手势判定优先级**：
+   - 先水平滑动会触发"提前进入选择"的逻辑
+   - 此时浏览器已判定为非滚动手势，后续垂直移动不再触发滚动
+
+## 解决方案：透明触摸拦截层
+
+### 核心思路
+
+在选择态（`isTouching` 为 `true`）期间，创建一个全屏透明拦截层，使用 `.stop.prevent` 修饰符彻底拦截所有触摸事件，并将事件转发给现有的处理函数。
+
+### 实现步骤
+
+#### 1. 模板修改：添加拦截层
+
+在 `.text-container` 后面、选择工具栏前面添加拦截层：
+
+```vue
+<!-- 触摸拦截层：选择态时阻止滚动 -->
+<view
+  v-if="isTouching"
+  class="touch-blocker"
+  @touchstart.stop="noop"
+  @touchmove.stop.prevent="handleTouchMove"
+  @touchend.stop="handleTouchEnd"
+  @touchcancel.stop="handleTouchEnd"
+></view>
+```
+
+**关键点**：
+- `v-if="isTouching"`：仅在选择态时显示，不影响正常滚动
+- `@touchmove.stop.prevent`：阻止事件冒泡和默认行为（滚动）
+- 复用现有的 `handleTouchMove`、`handleTouchEnd`：选择逻辑完全不变
+- 使用完整的开闭标签（非自闭合），避免 uni-app 兼容性问题
+- `@touchstart.stop="noop"`：必须有处理函数，uni-app 不支持只有修饰符的事件绑定
+
+#### 2. 脚本修改：添加空函数
+
+在 `<script setup>` 中添加一个空操作函数：
+
+```javascript
+// 空操作函数（用于拦截层事件绑定）
+const noop = () => {}
+```
+
+**位置**：放在 `lastIdxForDrag` 定义之后，`fullTextCache` 之前
+
+#### 3. 样式修改：定义拦截层样式
+
+在 `<style scoped>` 中添加：
+
+```css
+/* 触摸拦截层：选择态时彻底阻止滚动（App 端） */
+.touch-blocker {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 9998;
+  background: transparent;
+  pointer-events: auto;
+}
+```
+
+**关键点**：
+- `position: fixed`：覆盖整个视口
+- `top/right/bottom/left: 0`：使用明确属性代替 `inset: 0`（uni-app App 端兼容性更好）
+- `z-index: 9998`：低于选择工具栏（10000）和删除按钮（10001），高于正文内容
+- `background: transparent`：完全透明，不影响视觉
+- `pointer-events: auto`：确保可以接收触摸事件
+
+## 工作原理
+
+### 执行流程
+
+1. **正常滚动**（`isTouching = false`）
+   - 拦截层不存在（`v-if="isTouching"`）
+   - 用户可以正常滚动页面
+   - 触摸事件直接作用于 `.text-container`
+
+2. **长按触发选择**（`isTouching = true`）
+   - `beginSelection()` 将 `isTouching.value` 设为 `true`
+   - 拦截层立即显示，覆盖整个屏幕
+   - 后续的触摸事件首先被拦截层捕获
+
+3. **选择态拖动**
+   - `touchmove` 被拦截层的 `.stop.prevent` 拦截
+   - 阻止默认滚动行为
+   - 同时调用 `handleTouchMove` 更新选择范围
+
+4. **结束选择**（`isTouching = false`）
+   - `handleTouchEnd` 将 `isTouching.value` 设为 `false`
+   - 拦截层消失
+   - 页面恢复正常滚动能力
+
+### 优势
+
+✅ **彻底阻止滚动**：`.stop.prevent` 在 App 端可靠有效  
+✅ **不影响选择逻辑**：复用现有的事件处理函数  
+✅ **不影响正常滚动**：仅在选择态短暂存在  
+✅ **不影响其他交互**：z-index 低于工具栏，不遮挡按钮  
+✅ **跨平台兼容**：适用于 iOS、Android App 端  
+
+## 注意事项
+
+### 1. uni-app 兼容性要点
+
+- ❌ **不要使用自闭合标签**：`<view />`
+  - ✅ 应使用：`<view></view>`
+  
+- ❌ **不要使用只有修饰符的事件**：`@touchstart.stop`
+  - ✅ 应使用：`@touchstart.stop="noop"`
+  
+- ❌ **不要使用 CSS `inset` 简写**：`inset: 0`
+  - ✅ 应使用：`top: 0; right: 0; bottom: 0; left: 0;`
+
+### 2. z-index 层级管理
+
+确保以下层级关系：
+- 正文内容：默认层级
+- 触摸拦截层：9998（选择态时拦截触摸）
+- 选择工具栏：10000
+- 删除按钮弹窗：10001
+
+### 3. 性能考虑
+
+- 拦截层仅在 `isTouching` 为 `true` 时存在（通常 1-2 秒）
+- 透明背景无渲染开销
+- 事件转发至现有处理函数，无额外计算
+
+## 测试验证
+
+### 测试场景
+
+1. ✅ 长按文本触发选择后，立即垂直滑动 → 页面不滚动，选择正常
+2. ✅ 长按后水平拖动选择多个单词 → 选择范围正确扩展
+3. ✅ 未进入选择态时，正常滚动页面 → 滚动流畅
+4. ✅ 选择完成显示工具栏 → 可以正常点击"高亮"按钮
+5. ✅ 点击高亮文本显示删除按钮 → 可以正常点击"删除高亮"
+
+### 平台验证
+
+- ✅ iOS App
+- ✅ Android App
+- ⚠️ H5（未测试，但理论兼容）
+
+## 相关文件
+
+- **主文件**：`components/ArticleRenderer.vue`
+- **相关规则**：`.cursor/rules/selection-algorithm-optimization.mdc`
+
+## 版本历史
+
+### v1.0 - 2025-01-XX
+- ✅ 实现透明触摸拦截层
+- ✅ 修复长按后垂直滑动导致页面滚动的问题
+- ✅ 解决 uni-app App 端兼容性问题（自闭合标签、inset 简写）
+- ✅ 确保不影响现有选择功能和其他交互
+
+## 参考资料
+
+- uni-app 触摸事件文档：https://uniapp.dcloud.net.cn/tutorial/
+- CSS touch-action 规范：https://developer.mozilla.org/en-US/docs/Web/CSS/touch-action
+- Passive Event Listeners：https://developer.mozilla.org/en-US/docs/Web/API/EventTarget/addEventListener#passive
+

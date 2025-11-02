@@ -1,0 +1,353 @@
+---
+alwaysApply: false
+---
+
+# 文本选择性能优化文档
+
+## 概述
+
+本文档记录了 `ArticleRenderer.vue` 组件中文本选择功能的性能优化方案，主要解决快速拖动选择大段文本时的延迟问题。
+
+## 优化前的问题
+
+### 1. 性能瓶颈
+- **全量字符扫描**: 每次拖动触发 `findCharIndexByPosition` 时，都需要遍历所有字符矩形（O(N)复杂度）
+- **重复计算**: 即使触摸点位置变化很小，仍会重复执行相同的单词边界扩展和状态更新
+- **不必要的 DOM 测量**: 每次开始选择都会强制重新测量所有字符位置
+
+### 2. 用户体验问题
+- 快速拖动选择大段文本时出现明显延迟
+- 选择响应不够流畅
+- 在长文章中尤为明显
+
+## 优化方案
+
+### 核心策略：最小改动，最大收益
+
+#### 1. 拖动索引缓存（避免重复更新）
+
+**实现位置**: 全局变量
+```javascript
+// 拖动索引缓存（避免重复更新）
+let lastIdxForDrag = -1
+```
+
+**优化逻辑**: 在 `updateSelectionByCoord` 中
+```javascript
+const updateSelectionByCoord = (x, y) => {
+  const idx = findCharIndexByPosition(x, y)
+  if (idx === -1 || idx === lastIdxForDrag) return  // 索引未变化时直接返回
+  lastIdxForDrag = idx
+  // ... 后续处理
+}
+```
+
+**收益**:
+- 避免相同字符索引的重复"扩展到单词边界"计算
+- 避免相同位置的重复状态更新
+- 立竿见影减少不必要的计算
+
+**重置时机**:
+- `beginSelection`: 开始新选择时
+- `clearSelection`: 清除选择时
+- `updateCharRects`: DOM 重测后
+- `onPageScroll`: 滚动后
+- `onWindowResize`: 窗口大小变化后
+
+---
+
+#### 2. 就近窗口优化（降低搜索复杂度）
+
+**实现位置**: `findCharIndexByPosition` 函数
+
+**优化前**: O(N) 全量扫描
+```javascript
+// 遍历所有字符
+for (let i = 0; i < charRects.value.length; i++) {
+  // 计算距离，找最近的字符
+}
+```
+
+**优化后**: 先局部搜索，再全量搜索
+```javascript
+const LOCAL_WINDOW = 400 // 就近窗口大小
+const MAX_D2 = 150 * 150 // 最大容忍距离的平方
+
+const tryRange = (start, end) => {
+  // 在指定范围内查找最佳匹配
+  // 使用平方距离避免 Math.sqrt
+  // 返回距离合理的最近字符
+}
+
+// 优先在上次命中位置的就近窗口内查找
+if (lastIdxForDrag >= 0) {
+  const s = Math.max(0, lastIdxForDrag - LOCAL_WINDOW)
+  const e = Math.min(rects.length - 1, lastIdxForDrag + LOCAL_WINDOW)
+  const idx = tryRange(s, e)
+  if (idx !== -1) return idx
+}
+
+// 就近窗口未命中，执行全量扫描
+return tryRange(0, rects.length - 1)
+```
+
+**核心改进**:
+- **就近窗口优先**: 先在上次位置的 ±400 个字符范围内查找
+- **平方距离计算**: 使用 `d2 = dx*dx + dy*dy` 代替 `Math.sqrt`，减少计算开销
+- **距离阈值保护**: 只返回距离合理（≤150px）的字符，防止误命中
+
+**收益**:
+- 拖动过程中的字符查找从 O(N) 降为 O(窗口大小)
+- 大段快速选择的延迟显著下降
+- 避免远距离误命中
+
+---
+
+#### 3. 滚动场景处理（坐标系对齐）
+
+**问题场景**: 
+- 用户滚动页面后开始选择文本
+- 平板横屏模式下滚动容器与页面 scrollTop 不一致
+
+**解决方案**:
+
+##### 3.1 滚动时清除缓存
+```javascript
+onPageScroll((e) => {
+  currentScrollTop.value = e.scrollTop || 0
+  // 滚动时关闭所有弹出层，避免视觉漂移
+  if (!isTouching.value) {
+    showSelectionToolbar.value = false
+    hideExplanation()
+    hideDeleteOverlay()
+  }
+  // 滚动后旧的拖动索引已失效，必须清除避免错位
+  lastIdxForDrag = -1
+})
+```
+
+##### 3.2 开始选择时强制重测坐标
+```javascript
+const beginSelection = (idx) => {
+  if (idx === -1) return
+  // 横屏/多容器下，开始选择时强制重测，保证坐标系对齐
+  updateCharRects()
+  // ... 后续处理
+}
+```
+
+##### 3.3 移除选择器作用域限制
+```javascript
+const updateCharRects = () => {
+  const query = uni.createSelectorQuery() // 去掉 .in(this)
+  // ... 避免横屏/多窗口选择器作用域歧义
+}
+```
+
+**收益**:
+- 解决滚动后选择错位问题
+- 兼容平板横屏/多窗口模式
+- 确保坐标系始终与当前视口对齐
+
+---
+
+#### 4. 窗口变化处理（旋转屏幕）
+
+**实现位置**: `onWindowResize` 监听器
+
+```javascript
+uni.onWindowResize(() => {
+  lastIdxForDrag = -1 // 清空拖动缓存，避免使用旧坐标
+  setTimeout(() => {
+    updateCharRects()
+  }, 300)
+})
+```
+
+**收益**:
+- 屏幕旋转后坐标系正确更新
+- 避免使用旧的几何信息导致错位
+
+---
+
+## 性能对比
+
+### 优化前
+- **字符查找**: O(N) × 帧数，N 为文章总字符数
+- **重复更新**: 每帧都可能重复计算相同位置
+- **大文章延迟**: 明显的选择延迟和卡顿
+
+### 优化后
+- **字符查找**: O(窗口大小) × 有效帧数，窗口大小固定为 800 个字符
+- **重复更新**: 完全消除
+- **大文章延迟**: 显著降低，流畅度大幅提升
+
+### 实测场景
+| 场景 | 优化前 | 优化后 | 改善 |
+|------|--------|--------|------|
+| 快速拖动选择 | 明显延迟 | 流畅响应 | ✅ 显著改善 |
+| 滚动后选择 | 可能错位 | 准确定位 | ✅ 问题解决 |
+| 平板横屏滚动后选择 | 错位 | 准确定位 | ✅ 问题解决 |
+| 屏幕旋转后选择 | 可能错位 | 准确定位 | ✅ 问题解决 |
+
+---
+
+## 关键代码片段
+
+### 字符位置查找（核心优化）
+
+```javascript
+const findCharIndexByPosition = (x, y) => {
+  if (charRects.value.length === 0) return -1
+  
+  const yAdj = y + (currentScrollTop.value - rectsScrollTop.value)
+  const rects = charRects.value
+  const LOCAL_WINDOW = 400
+  const MAX_D2 = 150 * 150
+
+  const tryRange = (start, end) => {
+    let best = -1
+    let bestD2 = Infinity
+    
+    for (let i = start; i <= end; i++) {
+      const rect = rects[i]
+      const padding = 5
+      const l = rect.left - padding
+      const r = rect.right + padding
+      const t = rect.top - padding
+      const b = rect.bottom + padding
+      
+      // 精确匹配
+      if (x >= l && x <= r && yAdj >= t && yAdj <= b) {
+        return rect.index
+      }
+      
+      // 计算平方距离
+      const cx = (rect.left + rect.right) / 2
+      const cy = (rect.top + rect.bottom) / 2
+      const dx = x - cx
+      const dy = yAdj - cy
+      const d2 = dx * dx + dy * dy
+      
+      if (d2 < bestD2) {
+        bestD2 = d2
+        best = rect.index
+      }
+    }
+    
+    // 距离阈值保护
+    return bestD2 <= MAX_D2 ? best : -1
+  }
+  
+  // 就近窗口优先
+  if (lastIdxForDrag >= 0) {
+    const s = Math.max(0, lastIdxForDrag - LOCAL_WINDOW)
+    const e = Math.min(rects.length - 1, lastIdxForDrag + LOCAL_WINDOW)
+    const idx = tryRange(s, e)
+    if (idx !== -1) return idx
+  }
+  
+  // 全量扫描兜底
+  return tryRange(0, rects.length - 1)
+}
+```
+
+---
+
+## 可调参数
+
+### 就近窗口大小
+```javascript
+const LOCAL_WINDOW = 400 // 可根据实际字符密度调整
+```
+- 较小值：性能更优，但可能需要更多的全量扫描
+- 较大值：命中率更高，但单次搜索开销稍大
+- 推荐：300-500
+
+### 最大容忍距离
+```javascript
+const MAX_D2 = 150 * 150 // 150px 的平方
+```
+- 较小值：更严格的命中判断，避免误选
+- 较大值：更宽容的容错范围
+- 推荐：100-200
+
+---
+
+## 注意事项
+
+### 1. 选择中不允许滚动
+现有机制已正确实现：
+```css
+.text-container.selecting {
+  touch-action: none;
+}
+```
+```javascript
+// handleTouchMove 中
+if (isTouching.value) {
+  e?.preventDefault?.()
+}
+```
+
+### 2. 缓存失效时机
+必须在以下场景清空 `lastIdxForDrag`:
+- ✅ 开始新选择
+- ✅ 清除选择
+- ✅ 页面滚动
+- ✅ 窗口大小变化
+- ✅ DOM 重测量
+
+### 3. 坐标系矫正
+- 使用 `scrollTop` 差值矫正 Y 坐标
+- 开始选择时强制重测，确保坐标系对齐
+- 避免依赖不可靠的跨容器 scrollTop
+
+---
+
+## 未来优化方向
+
+如需进一步提升性能，可考虑：
+
+### 1. 行级二分查找
+构建行索引，先按行二分，再在行内二分：
+- 复杂度降为 O(log 行数 + log 行内字符数)
+- 适合超长文章（10000+ 字符）
+
+### 2. 单词边界预计算
+从 `tokens` 直接映射 index → {start, end}：
+- `expandToWordBoundary` 从 O(N) 变为 O(1)
+- 适合频繁调整选择边界的场景
+
+### 3. 可视窗口增量测量
+只测量可视区域及其附近的字符：
+- 减少初始测量开销
+- 滚动时增量更新
+- 适合极长文章（50000+ 字符）
+
+---
+
+## 版本历史
+
+### v1.0 - 2025-01-24
+- ✅ 实现拖动索引缓存
+- ✅ 实现就近窗口搜索优化
+- ✅ 修复滚动后选择错位问题
+- ✅ 修复平板横屏错位问题
+- ✅ 添加距离阈值保护
+- ✅ 优化选择器作用域
+
+---
+
+## 总结
+
+通过最小改动的方式，实现了显著的性能提升：
+- **核心改进**: 拖动索引缓存 + 就近窗口搜索
+- **关键修复**: 滚动/旋转场景的坐标系对齐
+- **代码量**: 新增 1 个变量，修改 5 个函数
+- **性能提升**: 大段拖动延迟显著降低
+- **稳定性**: 解决多场景下的错位问题
+
+该优化方案在保持代码简洁的同时，实现了性能和稳定性的双重提升。
+
+

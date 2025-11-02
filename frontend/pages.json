@@ -1,0 +1,49 @@
+{
+	"pages": [
+		// pages数组中第一项表示应用启动页
+		{
+			"path": "pages/home/home",
+			"style": {
+				"navigationBarTitleText": "研习卡片",
+				"navigationStyle": "default"
+			}
+		},
+		{
+			"path": "pages/article/detail",
+			"style": {
+				"navigationBarTitleText": "文章阅读",
+				"navigationStyle": "default"
+			}
+		},
+		{
+			"path": "pages/review/review",
+			"style": {
+				"navigationBarTitleText": "复习练习",
+				"navigationStyle": "default"
+			}
+		}
+		,
+		{
+			"path": "pages/stats/overview",
+			"style": {
+				"navigationBarTitleText": "学习统计",
+				"navigationStyle": "default"
+			}
+		},
+		{
+			"path": "pages/test/huawei-login",
+			"style": {
+				"navigationBarTitleText": "华为登录测试",
+				"navigationStyle": "default"
+			}
+		}
+	],
+	"globalStyle": {
+		"navigationBarTitleText": "考研英语阅读理解平台",
+		"navigationBarTextStyle": "black",
+		"navigationBarBackgroundColor": "#F1F1F1",
+		"backgroundColor": "#F8F8F8",
+		"backgroundColorTop": "#F4F5F6",
+		"backgroundColorBottom": "#F4F5F6"
+	}
+}

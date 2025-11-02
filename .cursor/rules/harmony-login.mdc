@@ -1,0 +1,60 @@
+---
+alwaysApply: false
+---
+根据华为应用市场上架审核要求，如果应用支持用户使用第三方账号登录，则该应用需提供华为账号登录选项 [文档](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides-V5/account-detailedrules-V5?ha_source=Dcloud&ha_sourceId=89000448)
+
+## [#](https://uniapp.dcloud.net.cn/tutorial/harmony/#dev-prepare) 开发准备
+
+> 调试时可不配置 Scope 权限，上架时需配置
+
+- 添加公钥指纹（与你的包名绑定） [如何添加公钥指纹](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides-V5/application-dev-overview-V5#section1726913517284?ha_source=Dcloud&ha_sourceId=89000448)
+- 配置 Client ID（配置在 `HBuilder X 项目根目录/harmony-configs/entry/src/main/module.json5` 中） [如何获取 Client ID](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides-V5/account-client-id-V5?ha_source=Dcloud&ha_sourceId=89000448)
+- 配置 Scope 权限 [如何申请 Scope 权限](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides-V5/account-config-permissions-V5?ha_source=Dcloud&ha_sourceId=89000448)
+
+## [#](https://uniapp.dcloud.net.cn/tutorial/harmony/#hbuilderx-config) HBuilder X 配置
+
+打开项目的manifest.json文件，在“App模块配置”项的“OAuth(登录鉴权)”下，勾选“华为登录”，并配置 `client_id`：
+
+![](https://web-ext-storage.dcloud.net.cn/doc/harmony-os-next/harmony-hw-login-config.png)
+
+### [#](https://uniapp.dcloud.net.cn/tutorial/harmony/#example) uni-app 中使用示例
+
+```
+<template>
+  <view>
+    <button @click="getProviderSync">getProviderSync</button>
+    <button @click="login">login</button>
+    <button @click="getUserInfo">getUserInfo</button>
+  </view>
+</template>
+<script setup>
+const getProviderSync = () => {
+  const provider = uni.getProviderSync({service: 'oauth'})
+  console.log('provider :>> ' + JSON.stringify(provider));
+}
+
+const login = () => {
+  uni.login({
+    provider: 'huawei',
+    success(res) {
+      console.log(JSON.stringify(res))
+    },
+    fail(err) {
+      console.log(JSON.stringify(err))
+    },
+  })
+}
+
+const getUserInfo = () => {
+  uni.getUserInfo({
+    provider: 'huawei',
+    success(res) {
+      console.log(JSON.stringify(res))
+    },
+    fail(err) {
+      console.log(JSON.stringify(err))
+    },
+  })
+}
+</script>
+```

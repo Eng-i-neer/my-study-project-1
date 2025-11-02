@@ -1,0 +1,5 @@
+---
+alwaysApply: false
+---
+user表基本字段：
+id,username,email,password_hash,created_at,updated_at

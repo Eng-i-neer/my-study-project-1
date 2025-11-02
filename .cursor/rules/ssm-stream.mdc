@@ -1,0 +1,28 @@
+---
+alwaysApply: false
+---
+该项目流式输出实现方案：
+
+## 前端实现
+- 文件：components/ExplanationPopup.vue
+- 策略：四层级流式降级，确保最大兼容性
+- 流式方案A：plus.net.XMLHttpRequest（App环境优先）
+- 流式方案B：fetch + ReadableStream（现代浏览器兼容）
+- 流式方案C：WebSocket + uni.connectSocket（DevEco模拟器兼容，支持SocketTask和全局事件API）
+- 回退机制：uni.request一次性接口（最终保障）
+- plusready支持：自动等待plus环境就绪
+- 适用平台：DevEco模拟器、真机、H5、各种App容器
+
+## 后端实现
+- 流式接口：/api/llm/explain (SSE格式)
+- WebSocket接口：/ws/llm/explain (WS流式桥接)
+- 一次性接口：/api/llm/explain_once (JSON格式)
+- 文件：kaoyan_English/backend/controllers/llmController.js, ws/explainWS.js
+- 增强：添加了flushHeaders和心跳包防止移动端缓冲
+
+## 测试方法
+```bash
+curl -N -H "Content-Type: application/json" \
+  -X POST "http://172.18.37.63:3000/api/llm/explain" \
+  --data '{"selectedText":"test","contextText":"context","mode":"chinese"}'
+```
